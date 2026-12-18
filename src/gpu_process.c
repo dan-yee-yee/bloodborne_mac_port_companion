@@ -250,14 +250,8 @@ static int receive(mach_port_t port, mach_msg_id_t id, InboxBuffer *in) {
     return -1;
 }
 
-/* The major macOS version (kern.osproductversion "27.0.1" -> 27), 0 if unknown. */
-static int macos_major(void) {
-    char version[32] = "";
-    size_t size = sizeof version;
-    if (sysctlbyname("kern.osproductversion", version, &size, NULL, 0)) return 0;
-    return atoi(version);
-}
-
+/* The plain host (bbgpu-host): BB_GPU_HOST, else next to bb-probe. The macOS 27 variant
+ * (build_macos.sh, "<host>-macos27") is chosen by the caller, not by the macOS version. */
 static int host_path(char *out, size_t size) {
     const char *env = getenv("BB_GPU_HOST");
     if (env && *env) {
@@ -267,14 +261,6 @@ static int host_path(char *out, size_t size) {
         uint32_t n = sizeof exe;
         if (_NSGetExecutablePath(exe, &n) || !realpath(exe, real)) return -1;
         snprintf(out, size, "%s/bbgpu-host", dirname(real));
-    }
-    /* macOS 27 and later: the host built with the guest range as an exec-time segment
-     * (build_macos.sh, host/main.c reserve_guest_range), beside the plain one. Earlier macOS
-     * keeps the plain host: there the pinned segment breaks dyld. */
-    if (macos_major() >= 27) {
-        char variant[PATH_MAX];
-        snprintf(variant, sizeof variant, "%s-macos27", out);
-        if (access(variant, X_OK) == 0) snprintf(out, size, "%s", variant);
     }
     return 0;
 }
@@ -383,8 +369,23 @@ void gpu_process_start(void) {
     struct timespec start;
     clock_gettime(CLOCK_MONOTONIC, &start);
     InboxBuffer in;
-    printf("GPU process: starting %s\n", path);
-    int ok = !spawn(path, hs);
+    /* Try the macos27 host (guest range as an exec-time segment) when it exists, on any macOS
+     * version; if it cannot be spawned, fall back to the plain host. */
+    char plain[PATH_MAX], variant[PATH_MAX];
+    snprintf(plain, sizeof plain, "%s", path);
+    snprintf(variant, sizeof variant, "%s-macos27", plain);
+    int spawn_rc = -1;
+    if (access(variant, X_OK) == 0) {
+        snprintf(path, sizeof path, "%s", variant);
+        printf("GPU process: starting %s\n", path);
+        spawn_rc = spawn(path, hs);
+    }
+    if (spawn_rc) {
+        snprintf(path, sizeof path, "%s", plain);
+        printf("GPU process: starting %s\n", path);
+        spawn_rc = spawn(path, hs);
+    }
+    int ok = !spawn_rc;
     /* 1. hello: the host's port arrives as the reply port */
     if (ok) ok = !receive(hs, BBGPU_MSG_HELLO, &in);
     if (ok && (in.m.hello.version != BBGPU_PROTOCOL_VERSION || in.m.h.msgh_remote_port == MACH_PORT_NULL)) {

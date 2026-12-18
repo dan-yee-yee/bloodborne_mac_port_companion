@@ -80,6 +80,8 @@ if [[ -f $ARM64_PREFIX/lib/pkgconfig/sdl3.pc ]]; then
     # pinned segment breaks dyld's flat-namespace lookups into the executable (PR #7).
     "${host_cc[@]}" host/guest_reservation.s -Wl,-segaddr,__GUESTRSV,0x7000000000 -Wl,-segprot,__GUESTRSV,---,--- \
         -o out/bbgpu-host-macos27
+    # Local fix (old CLT ld-1167 corrupts __PAGEZERO and truncates the 600 GB segment size to 0 -> EBADMACHO).
+    python3 -I "$ROOT/scripts/macos/fix_guestrsv.py" out/bbgpu-host-macos27
     echo "Built $PWD/out/bbgpu-host and out/bbgpu-host-macos27 (arm64, renderer: out/gpu-arm64/libbbgpu.dylib)"
 else
     echo "Skipped out/bbgpu-host: no arm64 dependencies (BB_DEPS_ARCH=arm64 bash scripts/macos/bootstrap_deps.sh)"
