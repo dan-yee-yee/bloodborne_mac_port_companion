@@ -7,6 +7,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <cmath>
 #include <vector>
 #include <chrono>
@@ -666,6 +667,131 @@ void GetFrametimeStats(double* avg_fps, double* p95_ms, double* p99_ms) {
     }
 }
 
+/// bbport perf monitor (BB_FRAME_LOG=<path>; off when unset). One JSONL line per second
+/// ({"type":"sec","t_epoch","fps","min_fps","p99_ms"}) and one per frame-time dip
+/// ({"type":"dip","t_epoch","frame","duration_ms","frames","worst_ms"}). A dip starts at a flip
+/// interval above BB_DIP_MS (default 1.5 x the target period: 1000 / frame limit, else the rolling
+/// median) and ends at the first normal frame (t_epoch = that moment; duration_ms = the summed
+/// intervals of the slow frames). t_epoch is Unix seconds (system_clock anchored once to the steady
+/// clock), so lines align with the model's speed log. Intervals are present-to-present (Flip),
+/// not the game's own frame time. No per-frame writes unless BB_FRAME_LOG_FRAMES=1 (path + ".csv").
+/// Runs on the flip thread; cost per frame is a few arithmetic ops, file writes ~1/s.
+class PerfMonitor {
+public:
+    void OnFlip() {
+        static const char* path = std::getenv("BB_FRAME_LOG");
+        if (!path || !*path || failed) {
+            return;
+        }
+        std::lock_guard lock{mutex};
+        const auto now = std::chrono::steady_clock::now();
+        if (!file) {
+            file = std::fopen(path, "a");
+            if (!file) {
+                std::printf("PerfMonitor: cannot write %s\n", path);
+                failed = true;
+                return;
+            }
+            steady0 = now;
+            epoch0 = std::chrono::duration<double>(
+                         std::chrono::system_clock::now().time_since_epoch()).count();
+            if (const char* v = std::getenv("BB_DIP_MS")) {
+                dip_ms_fixed = std::atof(v);
+            }
+            if (const char* v = std::getenv("BB_FRAME_LOG_FRAMES"); v && *v == '1') {
+                const std::string csv = std::string(path) + ".csv";
+                frames_file = std::fopen(csv.c_str(), "a");
+            }
+            std::fprintf(file,
+                         "{\"type\":\"hdr\",\"t_epoch\":%.3f,\"note\":\"present-to-present Flip "
+                         "intervals\",\"frame_limit\":%u,\"dip_ms\":%.2f}\n",
+                         epoch0, EmulatorSettings.GetFrameLimit(), dip_ms_fixed);
+            std::fflush(file);
+            last = sec_start = now;
+            return;
+        }
+        const double ms = std::chrono::duration<double, std::milli>(now - last).count();
+        last = now;
+        ++frame;
+        const double t_epoch = EpochOf(now);
+        if (frames_file) {
+            std::fprintf(frames_file, "%.3f,%.2f\n", t_epoch, ms);
+        }
+        history[frame % HISTORY] = ms;
+        if (frame % 16 == 0) {
+            threshold_ms = Threshold();
+        }
+        if (threshold_ms > 0.0 && ms > threshold_ms) {
+            ++dip_frames;
+            dip_ms += ms;
+            dip_worst = std::max(dip_worst, ms);
+        } else if (dip_frames > 0) {
+            std::fprintf(file,
+                         "{\"type\":\"dip\",\"t_epoch\":%.3f,\"frame\":%llu,\"duration_ms\":%.1f,"
+                         "\"frames\":%u,\"worst_ms\":%.1f}\n",
+                         t_epoch, static_cast<unsigned long long>(frame), dip_ms, dip_frames,
+                         dip_worst);
+            std::fflush(file);
+            dip_frames = 0;
+            dip_ms = dip_worst = 0.0;
+        }
+        sec_intervals.push_back(ms);
+        if (std::chrono::duration<double>(now - sec_start).count() >= 1.0) {
+            const double secs = std::chrono::duration<double>(now - sec_start).count();
+            std::sort(sec_intervals.begin(), sec_intervals.end());
+            const size_t n = sec_intervals.size();
+            const double p99 = sec_intervals[std::min(n - 1, (n * 99) / 100)];
+            std::fprintf(file,
+                         "{\"type\":\"sec\",\"t_epoch\":%.3f,\"fps\":%.2f,\"min_fps\":%.2f,"
+                         "\"p99_ms\":%.1f}\n",
+                         t_epoch, n / secs, 1000.0 / sec_intervals.back(), p99);
+            std::fflush(file);
+            if (frames_file) {
+                std::fflush(frames_file);
+            }
+            sec_intervals.clear();
+            sec_start = now;
+        }
+    }
+
+private:
+    static constexpr size_t HISTORY = 128;
+
+    double EpochOf(std::chrono::steady_clock::time_point t) const {
+        return epoch0 + std::chrono::duration<double>(t - steady0).count();
+    }
+
+    /// Slow-frame limit in ms: BB_DIP_MS, else 1.5 x (1000 / frame limit), else 1.5 x rolling median.
+    double Threshold() const {
+        if (dip_ms_fixed > 0.0) {
+            return dip_ms_fixed;
+        }
+        if (const u32 limit = EmulatorSettings.GetFrameLimit(); limit > 0) {
+            return 1.5 * 1000.0 / limit;
+        }
+        if (frame < HISTORY) {
+            return 0.0;  // not enough history yet
+        }
+        std::array<double, HISTORY> copy = history;
+        std::nth_element(copy.begin(), copy.begin() + HISTORY / 2, copy.end());
+        return 1.5 * copy[HISTORY / 2];
+    }
+
+    std::mutex mutex;
+    std::FILE* file = nullptr;
+    std::FILE* frames_file = nullptr;
+    bool failed = false;
+    double epoch0 = 0.0, dip_ms_fixed = 0.0, threshold_ms = 0.0;
+    std::chrono::steady_clock::time_point steady0, last, sec_start;
+    u64 frame = 0;
+    std::array<double, HISTORY> history{};
+    std::vector<double> sec_intervals;
+    u32 dip_frames = 0;
+    double dip_ms = 0.0, dip_worst = 0.0;
+};
+
+PerfMonitor perf_monitor;
+
 void VideoOutDriver::Flip(const Request& req) {
     // bbport: frame spike log: this frame's stages so far, and what the GPU process did since
     // the previous flip; the presenting thread adds the present and display times.
@@ -703,6 +829,7 @@ void VideoOutDriver::Flip(const Request& req) {
                                                 : 0);
     BbStats::flips.fetch_add(1, std::memory_order_relaxed);
     RecordFlipFrameTime();
+    perf_monitor.OnFlip();  // bbport: BB_FRAME_LOG perf.jsonl (off unless set)
 
     // bbport: BB_FRAME_STATS=1 prints flip rate and frame time spread every 5 seconds.
     static const bool frame_stats = EmulatorSettingsImpl::Flag("BB_FRAME_STATS", false);
