@@ -26,6 +26,8 @@ fi
 out=$data/out
 mkdir -p "$out"
 export BB_CONFIG=${BB_CONFIG:-$data/bbport.ini}
+# Project default: game audio muted on every launch (override: BB_VOLUME=0.5 bash run.sh).
+export BB_VOLUME=${BB_VOLUME:-0}
 # The launcher's fps_cap / fullscreen (bbport.ini) as BB_FPS_LIMIT / BB_FULLSCREEN.
 # The windowless guest does not pump SDL quit events. Leave SIGTERM at its normal
 # disposition so Stop works after SDL audio/gamepad init, including the mod-view child.

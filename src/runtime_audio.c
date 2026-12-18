@@ -55,6 +55,17 @@ static int initialized, sdl_ready=-1;
 static size_t buffers_out, ports_opened;
 static uint64_t g_audio_underruns=0;
 
+/* BB_VOLUME=0.0-1.0: overall output level, read once at start (default 1.0). */
+static float env_volume(void) {
+    static float v=-1.0f;
+    if (v<0.0f) {
+        const char *e=getenv("BB_VOLUME");
+        v=1.0f;
+        if (e && *e) { float f=(float)atof(e); if (f>=0.0f && f<=1.0f) v=f; }
+    }
+    return v;
+}
+
 uint64_t runtime_audio_get_underruns(void) { return g_audio_underruns; }
 
 static uint64_t now_ns(void) { return host_monotonic_ns(); }
@@ -186,7 +197,7 @@ static int32_t output_port(int32_t handle, const void *data, int pace) {
         /* Apply per-channel volume, channel remap, and soft-knee saturation to prevent harsh clipping */
         unsigned char converted[2048*8*4];
         static const int remap[8]={0,1,2,3,6,7,4,5};
-        float master_gain=(p->channels==8) ? 0.60f : 1.0f;
+        float master_gain=((p->channels==8) ? 0.60f : 1.0f)*env_volume();
         for (size_t f=0;f<(size_t)p->frames;++f) for (int c=0;c<p->channels;++c) {
             int target=p->channels==8 && !p->std_layout ? remap[c] : c;
             size_t from=f*(size_t)p->channels+(size_t)c, to=f*(size_t)p->channels+(size_t)target;
