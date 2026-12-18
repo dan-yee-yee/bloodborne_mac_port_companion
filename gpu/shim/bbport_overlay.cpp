@@ -15,6 +15,7 @@
 #include <vector>
 
 #include <SDL3/SDL.h>
+#include "bbport_chat.h"
 #include "bbport_settings.h"
 #include "bbport_overlay_metal.h"
 #include "imgui.h"
@@ -68,6 +69,22 @@ namespace {
 std::mutex imgui_mutex; // the ImGui context: window thread (input) and present thread
 std::atomic<bool> initialized{false}; // read without the lock (Visible, Render)
 std::atomic<bool> menu_open{false};
+// In-game chat panel (bbport_chat.h): open = typing, input captured like the menu. After a reply
+// it stays drawn (read-only, no input) for a few seconds.
+std::atomic<bool> chat_open{false};
+char chat_buf[512] = {};
+bool chat_focus = false;
+constexpr double kChatLingerSeconds = 12.0;
+// Chat voice key (bbport.ini voice_key/voice_mode, resolved at Init): talks to the chat from
+// anywhere in play. Hold mode: voice_held = we sent "start" and owe a "stop" on release.
+std::atomic<int> voice_scancode{SDL_SCANCODE_UNKNOWN};
+bool voice_hold = true;
+std::string voice_key_name; // for the hint
+std::atomic<bool> voice_held{false};
+// The mic is on or the voice process is busy: keep the chat panel drawn to show it.
+bool VoiceBusy() {
+    return voice_held || (BbChat::Enabled() && (!BbChat::VoiceState().empty() || BbChat::VoiceNoAnswer()));
+}
 bool l3_down = false, r3_down = false;
 // A key or pad combo that toggled/closed the menu is still held: the game polls the keyboard
 // and pad state (runtime_pad.c), so it would see it right after the menu closes (Escape is
@@ -94,6 +111,19 @@ bool IsMenuToggle(const SDL_KeyboardEvent& key) {
 #endif
     return false;
 }
+// F4 (keyboard; Cmd+/ on macOS). Not bound by default (runtime_bindings.c: F1 is Options).
+bool IsChatToggle(const SDL_KeyboardEvent& key) {
+    if (key.key == SDLK_F4) {
+        return true;
+    }
+#ifdef __APPLE__
+    if (key.key == SDLK_SLASH && (key.mod & SDL_KMOD_GUI) &&
+        !(key.mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT | SDL_KMOD_SHIFT))) {
+        return true;
+    }
+#endif
+    return false;
+}
 bool dirty = false; // settings changed: saved shortly after the last change, and on close
 std::chrono::steady_clock::time_point last_change{};
 float base_scale = 1.0f;
@@ -113,6 +143,16 @@ void SetOpen(bool value) {
     if (!value && dirty) {
         dirty = false;
         BbSettings::Save();
+    }
+}
+
+void SetChat(bool value) {
+    if (chat_open.exchange(value) == value) {
+        return;
+    }
+    if (value) {
+        chat_buf[0] = 0;
+        chat_focus = true;
     }
 }
 
@@ -1271,6 +1311,161 @@ void TextPrompt() {
     ImGui::PopStyleVar(3);
 }
 
+/// The chat panel: history (newest at the bottom) and, while open, a text field. Enter sends.
+void Chat() {
+    std::vector<BbChat::Line> lines;
+    BbChat::Snapshot(lines);
+    const bool open = chat_open;
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float pad = 14.0f * base_scale;
+    const float width = std::min(viewport->WorkSize.x * 0.62f, 1100.0f * base_scale);
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + pad,
+                                   viewport->WorkPos.y + viewport->WorkSize.y - pad),
+                            ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+    ImGui::SetNextWindowSize(ImVec2(width, 0.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowBgAlpha(open ? 0.86f : 0.62f);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * base_scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20.0f, 14.0f) * base_scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 8.0f) * base_scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                             ImGuiWindowFlags_NoSavedSettings;
+    if (!open) {
+        flags |= ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
+                 ImGuiWindowFlags_NoFocusOnAppearing;
+    }
+    ImGui::Begin("##chat", nullptr, flags);
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 1.45f); // chat text size
+    // Last few messages only; each wraps inside the panel.
+    double nav_age = 1e9;
+    const std::string nav = BbChat::Nav(&nav_age);
+    if (!nav.empty() && nav_age < 30.0) {
+        // Live directions: bright while fresh, dimmed when the agent stopped updating.
+        const ImVec4 color = nav_age < 5.0 ? ImVec4(0.95f, 0.80f, 0.45f, 1.0f) : kSecondary;
+        ImGui::TextColored(color, "\xE2\x9E\xA4 %s", nav.c_str());
+    }
+    const bool show_history = open || BbChat::SecondsSinceActivity() < kChatLingerSeconds;
+    const size_t first = lines.size() > 8 ? lines.size() - 8 : 0;
+    for (size_t i = show_history ? first : lines.size(); i < lines.size(); ++i) {
+        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + width - 28.0f * base_scale);
+        if (lines[i].user) {
+            ImGui::TextColored(kSecondary, "you: %s", lines[i].text.c_str());
+        } else {
+            ImGui::TextUnformatted(lines[i].text.c_str());
+        }
+        ImGui::PopTextWrapPos();
+    }
+    if (show_history && BbChat::Waiting()) {
+        ImGui::TextColored(kSecondary, "thinking...");
+    }
+    if (open) {
+        if (chat_focus) {
+            ImGui::SetKeyboardFocusHere();
+            chat_focus = false;
+        }
+        // Voice button (right of the text field): starts/stops the voice process (voice.py --daemon).
+        const std::string voice = BbChat::VoiceState();
+        const bool listening = voice == "listening";
+        const bool transcribing = voice == "transcribing";
+        const float button_w = 96.0f * base_scale;
+        ImGui::SetNextItemWidth(-(button_w + ImGui::GetStyle().ItemSpacing.x));
+        if (ImGui::InputText("##chatinput", chat_buf, sizeof chat_buf,
+                             ImGuiInputTextFlags_EnterReturnsTrue)) {
+            if (chat_buf[0]) {
+                BbChat::Send(chat_buf);
+            }
+            chat_buf[0] = 0;
+            chat_focus = true;
+        }
+        ImGui::SameLine();
+        if (listening) {
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.70f, 0.15f, 0.15f, 1.0f));
+        }
+        if (ImGui::Button(listening ? "Stop##voice" : transcribing ? "...##voice" : "Mic##voice",
+                          ImVec2(button_w, 0.0f)) && !transcribing) {
+            BbChat::VoiceToggle();
+            chat_focus = true;
+        }
+        if (listening) {
+            ImGui::PopStyleColor();
+        }
+        if (BbChat::VoiceNoAnswer()) {
+            ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.35f, 1.0f),
+                               "voice is not running: start tools/voice/voice.py --daemon in a terminal");
+        }
+        std::string hint = "Enter sends \xC2\xB7 Mic";
+        if (!voice_key_name.empty()) {
+            hint += (voice_hold ? " or hold " : " or press ") + voice_key_name;
+        }
+        hint += " = talk \xC2\xB7 Esc or F4 closes";
+        ImGui::TextColored(kSecondary, "%s", listening      ? "listening... click Stop when done"
+                                             : transcribing ? "transcribing..."
+                                                            : hint.c_str());
+    } else if (const std::string voice = BbChat::VoiceState(); !voice.empty()) {
+        // Voice key used with the panel closed: show that the mic is on.
+        if (voice == "listening") {
+            const std::string how = voice_hold ? "release " + voice_key_name + " to send"
+                                               : "press " + voice_key_name + " to send";
+            ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.35f, 1.0f), "listening... %s", how.c_str());
+        } else {
+            ImGui::TextColored(kSecondary, "%s...", voice.c_str());
+        }
+    } else if (BbChat::VoiceNoAnswer()) {
+        ImGui::TextColored(ImVec4(0.95f, 0.45f, 0.35f, 1.0f),
+                           "voice is not running: start tools/voice/voice.py --daemon in a terminal");
+    }
+    ImGui::PopFont();
+    ImGui::End();
+    ImGui::PopStyleVar(4);
+}
+
+/// Banner popup (e.g. "Quest Completed"): top centre, same look as the chat panel, fades in and out.
+void QuestPopup() {
+    BbChat::Popup p;
+    double age = 0;
+    if (!BbChat::CurrentPopup(p, &age)) {
+        return;
+    }
+    constexpr double kFadeIn = 0.4, kFadeOut = 0.8;
+    const float alpha = float(std::min({1.0, age / kFadeIn, (BbChat::kPopupSeconds - age) / kFadeOut}));
+    const ImGuiViewport* viewport = ImGui::GetMainViewport();
+    const float min_width = std::min(viewport->WorkSize.x * 0.40f, 640.0f * base_scale);
+    const ImVec4 gold(0.95f, 0.80f, 0.45f, 1.0f);
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x * 0.5f,
+                                   viewport->WorkPos.y + viewport->WorkSize.y * 0.12f),
+                            ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(min_width, 0.0f), ImVec2(viewport->WorkSize.x * 0.8f, 1e4f));
+    ImGui::SetNextWindowBgAlpha(0.86f);
+    ImGui::PushStyleVar(ImGuiStyleVar_Alpha, std::max(alpha, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 10.0f * base_scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28.0f, 18.0f) * base_scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(8.0f, 8.0f) * base_scale);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
+    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(gold.x, gold.y, gold.z, 0.55f));
+    constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                       ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoInputs |
+                                       ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing;
+    ImGui::Begin("##popup", nullptr, flags);
+    const float inner = ImGui::GetContentRegionAvail().x;
+    auto centered = [&](const char* s, const ImVec4& color, float font_scale) {
+        ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * font_scale);
+        const float w = ImGui::CalcTextSize(s).x;
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, (inner - w) * 0.5f));
+        ImGui::TextColored(color, "%s", s);
+        ImGui::PopFont();
+    };
+    if (!p.title.empty()) {
+        centered(p.title.c_str(), gold, 1.1f);
+    }
+    centered(p.text.c_str(), ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 1.9f);
+    if (!p.sub.empty()) {
+        centered(p.sub.c_str(), kSecondary, 1.25f);
+    }
+    ImGui::End();
+    ImGui::PopStyleColor();
+    ImGui::PopStyleVar(5);
+}
+
 /// Colours and metrics at 1080p (Render scales the sizes to the display).
 void SetupStyle() {
     ImGuiStyle& style = ImGui::GetStyle();
@@ -1419,6 +1614,24 @@ void Init(Metal::Device& device, u32 pixel_format) {
         return;
     }
     initialized = true;
+    BbChat::Init();
+    if (BbChat::Enabled()) {
+        voice_key_name = BbSettings::VoiceKey();
+        voice_hold = BbSettings::Get().voice_hold;
+        const SDL_Scancode sc = voice_key_name.empty() ? SDL_SCANCODE_UNKNOWN
+                                                       : SDL_GetScancodeFromName(voice_key_name.c_str());
+        voice_scancode = sc;
+        if (sc == SDL_SCANCODE_UNKNOWN) {
+            if (!voice_key_name.empty()) {
+                std::printf("Overlay: voice_key=%s is not an SDL key name: voice key off\n",
+                            voice_key_name.c_str());
+            }
+            voice_key_name.clear();
+        }
+        std::printf("Overlay: chat ready (F4 or Cmd+/; voice key %s, %s)\n",
+                    voice_key_name.empty() ? "off" : voice_key_name.c_str(),
+                    voice_hold ? "hold" : "toggle");
+    }
     std::printf("Overlay: menu ready (" BBPORT_MENU_KEYS " or L3+R3)\n");
     // BB_MENU_OPEN=1..3: start with the menu open on that tab (automated menu screenshots).
     if (const char* open = std::getenv("BB_MENU_OPEN"); open && open[0] >= '1' && open[0] <= '3') {
@@ -1431,7 +1644,7 @@ void UpdateTextInput(SDL_Window* window) {
     bool want = false;
     {
         std::scoped_lock lock{imgui_mutex};
-        want = initialized && menu_open && ImGui::GetIO().WantTextInput;
+        want = initialized && (menu_open || chat_open) && ImGui::GetIO().WantTextInput;
     }
     if (want != SDL_TextInputActive(window)) {
         if (want) {
@@ -1449,6 +1662,8 @@ bool HandleEvent(const SDL_Event& event) {
     }
     ImGuiIO& io = ImGui::GetIO();
     const bool is_open = menu_open;
+    const bool chat = chat_open;
+    const bool ui_open = is_open || chat; // keys and text go to ImGui
     switch (event.type) {
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP: {
@@ -1458,15 +1673,51 @@ bool HandleEvent(const SDL_Event& event) {
             return true;
         }
         const bool toggle = IsMenuToggle(event.key);
-        if (toggle && event.key.repeat) {
+        const bool chat_toggle = BbChat::Enabled() && !is_open && IsChatToggle(event.key);
+        if ((toggle || chat_toggle) && event.key.repeat) {
             return true; // auto-repeat of the shortcut: never reaches the game
         }
+        // Voice key: hold = listen while held, toggle = press to start/stop. Not while the chat's
+        // text box would take it as a letter (the Mic button works there).
+        const int voice_sc = voice_scancode;
+        if (voice_sc != SDL_SCANCODE_UNKNOWN && int(event.key.scancode) == voice_sc &&
+            BbChat::Enabled() && !is_open) {
+            const SDL_Keycode k = event.key.key;
+            const bool printable = !(k & SDLK_SCANCODE_MASK) && k >= 0x20 && k != 0x7F;
+            if (!down && voice_held.exchange(false)) {
+                BbChat::VoiceStop();
+                return true;
+            }
+            if (!(chat && printable)) {
+                if (down && !event.key.repeat) {
+                    if (voice_hold) {
+                        if (!voice_held.exchange(true)) {
+                            BbChat::VoiceStart();
+                        }
+                    } else {
+                        BbChat::VoiceToggle();
+                    }
+                }
+                return true;
+            }
+        }
+        if (down && chat_toggle) {
+            SetChat(!chat);
+            held_scancode = event.key.scancode;
+            return true;
+        }
+        if (down && chat && event.key.key == SDLK_ESCAPE) {
+            SetChat(false);
+            held_scancode = event.key.scancode;
+            return true;
+        }
         if (down && (toggle || (is_open && event.key.key == SDLK_ESCAPE))) {
+            SetChat(false);
             SetOpen(toggle ? !is_open : false);
             held_scancode = event.key.scancode;
             return true;
         }
-        if (!is_open) {
+        if (!ui_open) {
             return false;
         }
         if (down) {
@@ -1523,14 +1774,14 @@ bool HandleEvent(const SDL_Event& event) {
     case SDL_EVENT_TEXT_INPUT: {
         // Typed characters (Ctrl+click on a slider, a text field): key events alone erase but
         // do not type. SDL sends them while text input is on (UpdateTextInput).
-        if (!is_open) {
+        if (!ui_open) {
             return false;
         }
         io.AddInputCharactersUTF8(event.text.text);
         return true;
     }
     case SDL_EVENT_MOUSE_MOTION: {
-        if (!is_open) {
+        if (!ui_open) {
             return false;
         }
         const float density = PixelDensity(event.motion.windowID);
@@ -1539,7 +1790,7 @@ bool HandleEvent(const SDL_Event& event) {
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
     case SDL_EVENT_MOUSE_BUTTON_UP: {
-        if (!is_open) {
+        if (!ui_open) {
             return false;
         }
         const int button = event.button.button == SDL_BUTTON_LEFT    ? 0
@@ -1576,7 +1827,9 @@ bool HandleEvent(const SDL_Event& event) {
 }
 
 bool Visible() {
-    return initialized && (menu_open || prompt_active || BbSettings::Get().show_fps);
+    return initialized && (menu_open || prompt_active || BbSettings::Get().show_fps || chat_open ||
+                           (BbChat::Enabled() && (BbChat::SecondsSinceActivity() < kChatLingerSeconds || BbChat::NavActive() ||
+                                                  BbChat::PopupPending() || VoiceBusy())));
 }
 
 void SetTextPrompt(bool active, const std::string& prompt, const std::string& text) {
@@ -1588,9 +1841,21 @@ void SetTextPrompt(bool active, const std::string& prompt, const std::string& te
     prompt_active = active;
 }
 
+int VoiceScancode() {
+    return voice_scancode;
+}
+
+void PollVoiceKey(const bool* keys, int count) {
+    // A key-up lost to a focus change would leave the mic listening forever.
+    const int sc = voice_scancode;
+    if (keys && sc > 0 && sc < count && !keys[sc] && voice_held.exchange(false)) {
+        BbChat::VoiceStop();
+    }
+}
+
 bool CapturesInput() {
     // The text dialog too: keys typed into it (Backspace is the touchpad) stay out of the game.
-    if (menu_open || prompt_active) {
+    if (menu_open || prompt_active || chat_open) {
         return true;
     }
     // Shortcut still held after the menu closed. Checked against the live keyboard state too,
@@ -1646,6 +1911,8 @@ void ScriptedInput() {
         std::printf("menu: scripted %s\n", t.c_str());
         if (t == "cmd-comma") {
             key(SDLK_COMMA, SDL_KMOD_GUI, SDL_SCANCODE_COMMA);
+        } else if (t == "chat") {
+            key(SDLK_F4, SDL_KMOD_NONE, SDL_SCANCODE_F4);
         } else if (t == "esc") {
             key(SDLK_ESCAPE, SDL_KMOD_NONE, SDL_SCANCODE_ESCAPE);
         } else if (t == "tab") {
@@ -1753,6 +2020,14 @@ void Render(void* command_buffer, void* target, u32 width, u32 height) {
         }
         if (prompt_active && !menu_open) {
             TextPrompt();
+        }
+        if (BbChat::Enabled() && !menu_open &&
+            (chat_open || BbChat::SecondsSinceActivity() < kChatLingerSeconds ||
+             BbChat::NavActive() || VoiceBusy())) {
+            Chat();
+        }
+        if (BbChat::PopupPending()) {
+            QuestPopup();
         }
         if (menu_trace && (io.MouseClicked[0] || io.MouseReleased[0])) {
             std::printf("menu: frame sees %s at %.0f,%.0f, over a control: %s, control "

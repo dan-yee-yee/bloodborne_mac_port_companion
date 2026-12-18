@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <array>
+#include <string>
 
 /// Keyboard shortcut that opens the in-game menu (log lines and the ini header; ASCII).
 /// Mac keyboards have no Insert key, so macOS uses the Settings convention Cmd+,.
@@ -87,6 +88,12 @@ struct Values {
     /// L3+R3 on a controller opens this menu (#104: pressed by accident in play). Off, only the
     /// keyboard shortcut opens it and the game gets both stick clicks. bbport.ini pad_menu_combo; live.
     std::atomic<bool> pad_menu_combo{true};
+    /// Chat voice key (BB_CHAT_DIR): bbport.ini voice_key=<SDL key name> (as bind_*; empty = off,
+    /// default T) and voice_mode=hold|toggle (hold: held = listening, release = send; toggle:
+    /// press = start, press again = send). Env BB_VOICE_KEY / BB_VOICE_MODE. On restart.
+    /// voice_key is written only by Load (under the file lock): read it with VoiceKey().
+    std::string voice_key{"T"};
+    std::atomic<bool> voice_hold{true};
     std::atomic<int> active_render_width{1920}, active_render_height{1080};
     // Fixed at launch: native scene/UI patch dimensions, requiring a restart.
     int ultrawide_width = 0, ultrawide_height = 0;
@@ -158,6 +165,8 @@ int RenderPreset();
 bool ResolutionNeedsRestart();
 /// Writes the file (menu changes).
 void Save();
+/// The chat voice key's SDL name ("" = off).
+std::string VoiceKey();
 
 /// The launcher's "show every time" choice in launch.conf (BB_LAUNCH_CONF, set by the launcher):
 /// 1 or 0, or -1 when the launcher did not start the game. Read once, then cached.

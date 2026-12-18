@@ -44,6 +44,13 @@ void Render(void* command_buffer, void* target, u32 width, u32 height);
 /// The menu or the game's text dialog is open: the game's input is held neutral.
 bool CapturesInput();
 
+/// The chat voice key's SDL scancode (bbport.ini voice_key), or SDL_SCANCODE_UNKNOWN (0) when off.
+/// The key bridge hides it from the game.
+int VoiceScancode();
+/// Key bridge, every poll with SDL_GetKeyboardState: ends a hold-mode recording whose key-up
+/// was lost (focus change).
+void PollVoiceKey(const bool* keys, int count);
+
 /// Window thread: the game's text dialog (ImeDialog) state, drawn as a box over the frame
 /// (the title bar is not visible in fullscreen). `text` is what to show (already masked for a
 /// password).

@@ -42,7 +42,8 @@ bool OwnedKey(const std::string& key) {
         "model_lod", "output_res",
         "live_resolution", "metalfx_white_scene_fix", "shader_compile", "renderer", "fps_cap",
         "game_timing", "fullscreen", "metal_hud", "texture_compression",
-        "mouse_look", "mouse_sensitivity", "mouse_vertical", "mouse_invert_y", "pad_menu_combo"};
+        "mouse_look", "mouse_sensitivity", "mouse_vertical", "mouse_invert_y", "pad_menu_combo",
+        "voice_key", "voice_mode"};
     for (const char* k : owned) {
         if (key == k) {
             return true;
@@ -103,6 +104,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.mouse_invert_y = i != 0;
     } else if (key == "pad_menu_combo") {
         v.pad_menu_combo = i != 0;
+    } else if (key == "voice_key") {
+        v.voice_key = std::string{Trim(value)};
+    } else if (key == "voice_mode") {
+        v.voice_hold = Trim(value) != "toggle";
     } else if (key == "fps_cap") {
         if (i == 30 || i == 40 || i == 60 || i == 90 || i == 120) v.fps_cap = i;
     } else if (key == "game_timing") {
@@ -161,6 +166,8 @@ void Load() {
     v.fullscreen = false;
     v.metal_hud = false;
     v.texture_compression = true;
+    v.voice_key = "T";
+    v.voice_hold = true;
     for (int e = 0; e < EffectCount; ++e) {
         v.effects[e] = Effects[e].default_on;
     }
@@ -191,6 +198,7 @@ void Load() {
         {"BB_REACTIVE_THRESHOLD", "reactive_threshold"}, {"BB_REACTIVE_MAX", "reactive_max"},
         {"BB_UPSCALE_PRESET", "preset"},            {"BB_OBJECT_MOTION", "object_motion"},
         {"BB_SHADER_COMPILE", "shader_compile"},
+        {"BB_VOICE_KEY", "voice_key"},            {"BB_VOICE_MODE", "voice_mode"},
     };
     for (const auto& [env, key] : env_keys) {
         if (const char* value = std::getenv(env)) {
@@ -306,6 +314,11 @@ bool ResolutionNeedsRestart() {
          (v.upscaler == UpscalerTaa) != (v.startup_upscaler == UpscalerTaa));
 }
 
+std::string VoiceKey() {
+    std::scoped_lock lock{file_mutex};
+    return Get().voice_key;
+}
+
 void Save() {
     std::scoped_lock lock{file_mutex};
     const auto& v = Get();
@@ -365,6 +378,8 @@ void Save() {
                  v.fps_cap.load(), v.game_timing ? "variable" : "fixed",
                  int(v.fullscreen.load()), int(v.metal_hud.load()),
                  int(v.texture_compression.load()));
+    std::fprintf(file, "voice_key=%s\nvoice_mode=%s\n", v.voice_key.c_str(),
+                 v.voice_hold ? "hold" : "toggle");
     for (const std::string& line : kept) {
         std::fprintf(file, "%s\n", line.c_str());
     }

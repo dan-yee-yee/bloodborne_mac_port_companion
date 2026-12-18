@@ -306,6 +306,11 @@ extern "C" int bbgpu_host_start(const BbGpuConfig* config, void* shared) {
                 const bool* keys = SDL_GetKeyboardState(&count);
                 if (keys) {
                     std::memcpy(s->keys, keys, std::min<size_t>(size_t(count), sizeof s->keys));
+                    // The chat voice key talks to the chat, never to the game.
+                    if (const int vk = BbOverlay::VoiceScancode(); vk > 0 && size_t(vk) < sizeof s->keys) {
+                        s->keys[vk] = 0;
+                    }
+                    BbOverlay::PollVoiceKey(keys, count);
                     __atomic_store_n(&s->keys_valid, 1u, __ATOMIC_RELEASE);
                 }
                 __atomic_store_n(&s->overlay_captures, BbOverlay::CapturesInput() ? 1u : 0u,
