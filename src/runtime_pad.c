@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 Mark Hall
+// Modified by dan-yee-yee, December 2026.
 /* libScePad on SDL3 gamepads, with a keyboard fallback. SDL events are pumped
  * by the window thread (gpu/shim/window.cpp); here state is only sampled.
  *

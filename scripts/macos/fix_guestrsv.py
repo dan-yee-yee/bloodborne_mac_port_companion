@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-FileCopyrightText: Copyright 2026 dan-yee-yee
+# SPDX-License-Identifier: GPL-2.0-or-later
 """Repair bbgpu-host-macos27 after linking with the old Apple ld (CLT ld-1167, Apr 2025).
 
 Two ld bugs when the guest-range segment is pinned with -segaddr:

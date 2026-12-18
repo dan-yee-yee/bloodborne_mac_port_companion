@@ -1,4 +1,5 @@
 // SPDX-FileCopyrightText: Copyright 2026 Mark Hall
+// Modified by dan-yee-yee, December 2026.
 #ifndef BB_RUNTIME_H
 #define BB_RUNTIME_H
 #include <stdint.h>

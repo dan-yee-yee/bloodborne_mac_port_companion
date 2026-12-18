@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: Copyright 2026 Mark Hall
 // SPDX-License-Identifier: GPL-2.0-or-later
+// Modified by dan-yee-yee, December 2026.
 // bbport: in-game settings menu (Dear ImGui), drawn by the presenter into the drawable after the
 // game frame, at display resolution (imgui_impl_metal; the Metal glue is bbport_overlay_metal.mm).
 // Insert (keyboard; Cmd+, on macOS) or L3+R3 (gamepad) opens it; while it is open the game gets

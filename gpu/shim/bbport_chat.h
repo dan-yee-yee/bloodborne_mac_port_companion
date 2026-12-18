@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 Mark Hall
+// SPDX-FileCopyrightText: Copyright 2026 dan-yee-yee
 // SPDX-License-Identifier: GPL-2.0-or-later
 // bbport: in-game chat panel state and file I/O. The overlay (bbport_overlay.cpp) draws it; an
 // external process (models/chat_bridge.py) answers. BB_CHAT_DIR=<dir> enables it:

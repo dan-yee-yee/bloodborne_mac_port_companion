@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: Copyright 2026 Mark Hall
+// SPDX-FileCopyrightText: Copyright 2026 dan-yee-yee
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "bbport_chat.h"
 
