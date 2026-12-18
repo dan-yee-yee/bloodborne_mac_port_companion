@@ -1,5 +1,33 @@
 # bloodborne_mac_port: Bloodborne on macOS (Apple Silicon)
 
+## This fork: companion chat and game hooks (2026-12)
+
+This is a fork of [Wooloomooloo2/bloodborne_mac_port](https://github.com/Wooloomooloo2/bloodborne_mac_port)
+(0.5.12) for a **game companion**: a program outside the game that answers questions in an
+in-game chat, follows quests and guides you. This repository has only the **port side**; the
+companion itself is a separate project and is not included. Everything below is off unless you
+set its variable, except the audio default.
+
+- **In-game chat panel** (`BB_CHAT_DIR=<dir>`): **F4** or ⌘/ opens it. Messages are written to
+  `<dir>/chat_in.jsonl`, and replies are read from `<dir>/chat_out.jsonl` (streamed replies,
+  live directions and popup banners such as "Quest Completed" included).
+- **Voice key and Mic button:** hold **T** to talk (`voice_key` and `voice_mode=hold|toggle` in
+  `bbport.ini`). The port only asks for recording (`<dir>/voice_cmd.jsonl`): an outside voice
+  process does the listening.
+- **Game event log** (`BB_EVENT_FILE=<file>`): one JSON line each time a game event flag
+  changes, for quest tracking.
+- **Command channel** (`BB_CMD_FILE=<file>`): an outside program can warp to a lamp, set a few
+  NPC quest flags, save, and change the movement speed (0.1x to 5x). `BB_CMD_DRYRUN=1` only logs.
+  **Any program that can write this file can do these things**, so keep it in a private folder.
+- **Frame-time log** (`BB_FRAME_LOG=<file>`): frame rate each second and every slow frame, to
+  see what a local model costs the game.
+- **Audio is muted by default** in `run.sh`: start with `BB_VOLUME=1 bash run.sh` for sound.
+- **Build:** old Apple linkers (ld-1167) write a broken `bbgpu-host-macos27`; the build now
+  repairs it (`scripts/macos/fix_guestrsv.py`). That GPU host is also tried whenever it exists,
+  on any macOS version (**not tested before macOS 27**).
+
+## The Mac port
+
 A **work-in-progress macOS port** of the native Bloodborne PC port. It runs the original PS4
 executable of *Bloodborne* (CUSA03173, version 1.09) on Apple Silicon Macs: the game's own
 x86-64 code executes directly under **Rosetta 2**, PS4 system libraries are replaced by a
@@ -560,8 +588,8 @@ example a 60 FPS patch made for jailbroken consoles) is rejected: this port appl
 ## Building
 
 ```sh
-git clone --recursive https://github.com/Wooloomooloo2/bloodborne_mac_port.git
-cd bloodborne_mac_port
+git clone --recursive https://github.com/dan-yee-yee/bloodborne_mac_port_companion.git
+cd bloodborne_mac_port_companion
 
 # 1. Build pinned dependencies (SDL3, FFmpeg, SPIRV-Cross, Vulkan-Headers, ...) into deps/:
 #    x86-64 for the game process, arm64 for the native GPU host (once)
@@ -745,7 +773,7 @@ field gets exactly what was typed; the game's own length limit applies (the log 
 ### From Terminal
 
 ```sh
-cd bloodborne_mac_port
+cd bloodborne_mac_port_companion
 BB_GAME_DIR=/path/to/CUSA03173 bash run.sh
 ```
 
@@ -828,6 +856,9 @@ This port stands entirely on the work of others:
 - **[MoltenVK](https://github.com/KhronosGroup/MoltenVK)** (Apache-2.0), which ran the renderer
   until 0.5.0, and the dependencies built by `scripts/macos/bootstrap_deps.sh`: SDL3,
   Vulkan-Headers, SPIRV-Cross, fmt, xxHash, miniz, FFmpeg, magic_enum, robin-map, Boost.
+- **[BBSC-Yharnam-Together](https://github.com/Amanises-Yharnam-Together/BBSC-Yharnam-Together)**
+  (GPL-2.0) and **[bb-tools](https://github.com/JamesCicada/bb-tools)** (MIT), used by this fork:
+  the warp and event-flag methods, and the movement speed hook.
 - **Community patch authors** — Kyo, Lance McDonald, illusion, emoose, auser1337 and others
   for the 60 FPS, camera and engine patches in `patches/Bloodborne.xml`.
 - **zackcage6** — testing and bug reports for the Windows port.
